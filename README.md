@@ -1,5 +1,7 @@
 # 로봇 수학 공방
 
+현재 버전: **v0.4.0** · [릴리스](https://github.com/carryjim811/studyForHarang/releases) · [패치 이력](CHANGELOG.md) · [버전 관리 절차](RELEASING.md)
+
 같게 나누기부터 분수, 소수로 차근차근 연결하는 태블릿용 학습 웹앱입니다.
 
 ## 실행
