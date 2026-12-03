@@ -1,4 +1,9 @@
 export const VERSION = 1;
+export const DEFAULT_QUESTION_COUNT = 5;
+export function validateQuestionCount(count) {
+  if (!Number.isInteger(count) || count < 1 || count > 20) throw new Error('챕터당 문제 수는 1~20 사이의 정수로 정해 주세요.');
+  return count;
+}
 export const TYPES = {
   count: '칸 수를 보고 색칠', fractionPick: '그림을 보고 분수 선택',
   fractionPaint: '분수를 보고 색칠', decimalPick: '그림을 보고 소수 선택', decimalPaint: '소수를 보고 색칠',
@@ -11,7 +16,7 @@ export const CHAPTERS = [
   { id: 'decimalPaint', title: '소수로 만들어요', subtitle: '소수만큼 직접 칠해요', type: 'decimalPaint', min: 1, max: 9 },
 ];
 export function initialState() {
-  return { version: VERSION, settings: { errorLimit: 2, sound: true, reducedMotion: false }, unlocked: 0, active: null, history: [], workbooks: [], notes: '', color: 'mint', reviews: {}, settingsHistory: [] };
+  return { version: VERSION, settings: { questionCount: DEFAULT_QUESTION_COUNT, errorLimit: 2, sound: true, reducedMotion: false }, unlocked: 0, active: null, history: [], workbooks: [], notes: '', color: 'mint', reviews: {}, settingsHistory: [] };
 }
 export function rng(seed) {
   let x = seed >>> 0;
@@ -31,11 +36,12 @@ export function validateWorkbook(w) {
   if (w.prompt.trim() && !/\{(n|decimal|fraction)\}/.test(w.prompt)) throw new Error('숫자가 바뀌도록 {n}, {decimal}, {fraction} 중 하나를 넣어 주세요.');
   return { id: typeof w.id === 'string' ? w.id.slice(0, 80) : crypto.randomUUID(), title: w.title.trim(), subtitle: '내 교재로 연습해요', type: w.type, min: w.min, max: w.max, prompt: w.prompt.trim(), version: Number.isInteger(w.version) && w.version > 0 ? w.version : 1 };
 }
-export function generateQuestions(chapter, seed) {
+export function generateQuestions(chapter, seed, count = DEFAULT_QUESTION_COUNT) {
+  validateQuestionCount(count);
   validateWorkbook({ ...chapter, prompt: chapter.prompt || '' });
   const random = rng(seed), values = Array.from({ length: chapter.max - chapter.min + 1 }, (_, i) => i + chapter.min);
   const questions = []; let bag = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < count; i++) {
     if (!bag.length) {
       bag = shuffle(values, random);
       if (values.length > 1 && bag[0] === questions.at(-1)?.n) [bag[0], bag[1]] = [bag[1], bag[0]];
@@ -47,10 +53,11 @@ export function generateQuestions(chapter, seed) {
   return questions;
 }
 export function createRun(chapter, settings, seed = Date.now() >>> 0, practice = false) {
+  const count = validateQuestionCount(settings.questionCount ?? DEFAULT_QUESTION_COUNT);
   return { id: crypto.randomUUID(), chapter: structuredClone(chapter), seed, generatorVersion: 1,
     errorLimit: settings.errorLimit, practice, startedAt: new Date().toISOString(), index: 0,
-    tutorial: true, tutorialStep: 0, questions: generateQuestions(chapter, seed),
-    answers: Array.from({ length: 10 }, () => ({ attempts: [], hint: 0, demoShown: false, selected: [], choice: null, solved: false })), completedAt: null };
+    tutorial: true, tutorialStep: 0, questions: generateQuestions(chapter, seed, count),
+    answers: Array.from({ length: count }, () => ({ attempts: [], hint: 0, demoShown: false, selected: [], choice: null, solved: false })), completedAt: null };
 }
 export function submitAnswer(run, value) {
   const answer = run.answers[run.index];
@@ -65,11 +72,11 @@ export function runStats(run) {
   const errors = run.answers.filter(a => a.attempts.length && !a.attempts[0].correct).length;
   const independent = run.answers.filter(a => a.solved && a.attempts[0]?.correct && a.attempts[0].hint === 0 && !a.attempts[0].demoShown).length;
   return { completed, errors, independent, hints: run.answers.filter(a => a.hint > 0 || a.demoShown).length,
-    passed: completed === 10 && errors < run.errorLimit };
+    passed: completed === run.questions.length && errors < run.errorLimit };
 }
 export function finishRun(state) {
   const run = state.active;
-  if (!run || runStats(run).completed !== 10) return false;
+  if (!run || runStats(run).completed !== run.questions.length) return false;
   run.completedAt = new Date().toISOString();
   if (!state.history.some(h => h.id === run.id)) state.history.push(structuredClone(run));
   const index = CHAPTERS.findIndex(c => c.id === run.chapter.id);
@@ -94,7 +101,9 @@ export function reviewCandidate(state, now = Date.now()) {
 function validRun(run) {
   if (!run || typeof run.id !== 'string') throw new Error('학습 회차가 올바르지 않아요.');
   validateWorkbook({ ...run.chapter, prompt: run.chapter?.prompt || '' });
-  if (!Array.isArray(run.questions) || run.questions.length !== 10 || !Array.isArray(run.answers) || run.answers.length !== 10 || !Number.isInteger(run.index) || run.index < 0 || run.index > 9 || !Number.isInteger(run.errorLimit) || run.errorLimit < 1 || run.errorLimit > 11) throw new Error('학습 회차의 문제 수나 기준이 올바르지 않아요.');
+  if (!Array.isArray(run.questions)) throw new Error('학습 회차의 문제가 올바르지 않아요.');
+  const count = validateQuestionCount(run.questions.length);
+  if (!Array.isArray(run.answers) || run.answers.length !== count || !Number.isInteger(run.index) || run.index < 0 || run.index >= count || !Number.isInteger(run.errorLimit) || run.errorLimit < 1 || run.errorLimit > 11) throw new Error('학습 회차의 문제 수나 기준이 올바르지 않아요.');
   run.questions.forEach(q => {
     if (!Number.isInteger(q.n) || q.n < run.chapter.min || q.n > run.chapter.max || q.type !== run.chapter.type || !Array.isArray(q.choices) || q.choices.length !== 3 || new Set(q.choices).size !== 3 || !q.choices.includes(q.n) || q.choices.some(n => !Number.isInteger(n) || n < 1 || n > 9)) throw new Error('문제 데이터가 올바르지 않아요.');
   });
@@ -114,6 +123,9 @@ export function parseImport(text, kind) {
   const s = data.state;
   if (!s || s.version !== VERSION || !s.settings || !Number.isInteger(s.settings.errorLimit) || s.settings.errorLimit < 1 || s.settings.errorLimit > 11 || typeof s.settings.sound !== 'boolean' || !Number.isInteger(s.unlocked) || s.unlocked < 0 || s.unlocked >= CHAPTERS.length || !Array.isArray(s.history) || !Array.isArray(s.workbooks) || s.workbooks.length > 100 || typeof s.notes !== 'string') throw new Error('백업 내용이 올바르지 않아요.');
   s.workbooks = s.workbooks.map(validateWorkbook);
+  // Old backups have ten-question runs but no question-count preference.
+  // Preserve those runs and apply the new default only to future runs.
+  s.settings.questionCount = validateQuestionCount(s.settings.questionCount ?? DEFAULT_QUESTION_COUNT);
   s.history.forEach(validRun); if (s.active) validRun(s.active);
   return { ...initialState(), ...s, reviews: s.reviews && typeof s.reviews === 'object' && !Array.isArray(s.reviews) ? s.reviews : {}, settingsHistory: Array.isArray(s.settingsHistory) ? s.settingsHistory : [] };
 }

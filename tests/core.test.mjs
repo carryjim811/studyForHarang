@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate } from '../src/core.js';
 
-function completed(errors = 0, chapter = CHAPTERS[0]) {
-  const state = initialState(); state.active = createRun(chapter, state.settings, 123);
-  for (let i = 0; i < 10; i++) {
+function completed(errors = 0, chapter = CHAPTERS[0], count = 5) {
+  const state = initialState(); state.settings.questionCount = count; state.active = createRun(chapter, state.settings, 123);
+  for (let i = 0; i < state.active.questions.length; i++) {
     state.active.index = i;
     const n = state.active.questions[i].n;
     if (i < errors) { submitAnswer(state.active, n === 1 ? 2 : 1); submitAnswer(state.active, 0); }
@@ -14,8 +14,8 @@ function completed(errors = 0, chapter = CHAPTERS[0]) {
 }
 test('all templates: deterministic, 10 problems, balanced numbers, distinct choices', () => {
   for (const chapter of CHAPTERS) for (let seed = 0; seed < 100; seed++) {
-    const qs = generateQuestions(chapter, seed);
-    assert.deepEqual(qs, generateQuestions(chapter, seed)); assert.equal(qs.length, 10);
+    const qs = generateQuestions(chapter, seed, 10);
+    assert.deepEqual(qs, generateQuestions(chapter, seed, 10)); assert.equal(qs.length, 10);
     assert.equal(new Set(qs.slice(0, 9).map(q => q.n)).size, 9);
     qs.forEach((q, i) => {
       assert.ok(q.n >= 1 && q.n <= 9); assert.equal(new Set(q.choices).size, 3); assert.ok(q.choices.includes(q.n));
@@ -24,7 +24,7 @@ test('all templates: deterministic, 10 problems, balanced numbers, distinct choi
   }
 });
 test('promotion boundaries: zero or one error passes; two errors do not', () => {
-  for (const errors of [0, 1, 2, 10]) {
+  for (const errors of [0, 1, 2, 5]) {
     const s = completed(errors), result = runStats(s.active);
     assert.equal(result.errors, errors); assert.equal(result.passed, errors < 2);
     finishRun(s); assert.equal(s.unlocked, errors < 2 ? 1 : 0);
@@ -40,7 +40,7 @@ test('unfinished chapters never pass and retries do not erase first errors', () 
 });
 test('hints separate from wrong answers; first attempt independence is preserved', () => {
   const s = completed(); s.active.answers[0].hint = 2; s.active.answers[0].attempts[0].hint = 2;
-  assert.equal(runStats(s.active).errors, 0); assert.equal(runStats(s.active).hints, 1); assert.equal(runStats(s.active).independent, 9);
+  assert.equal(runStats(s.active).errors, 0); assert.equal(runStats(s.active).hints, 1); assert.equal(runStats(s.active).independent, 4);
 });
 test('settings snapshot, practice and custom workbooks do not unlock unrelated chapters', () => {
   const s = completed(); s.settings.errorLimit = 1; assert.equal(s.active.errorLimit, 2);
@@ -73,4 +73,30 @@ test('a new completion prevents an old run of the same chapter from requesting r
   const s = completed(); finishRun(s); const now = Date.now();
   const old = structuredClone(s.history[0]); old.id = 'old'; old.completedAt = new Date(now - 3 * 86400000).toISOString();
   s.history.unshift(old); assert.equal(reviewCandidate(s, now), null);
+});
+test('configurable chapter length controls generation, completion and result boundaries', () => {
+  assert.equal(initialState().settings.questionCount, 5);
+  for (const count of [1, 5, 10, 20]) {
+    const s = completed(0, CHAPTERS[0], count);
+    assert.equal(s.active.questions.length, count);
+    assert.equal(s.active.answers.length, count);
+    assert.equal(runStats(s.active).completed, count);
+    assert.equal(finishRun(s), true);
+    const restored = parseImport(JSON.stringify({ kind: 'backup', version: 1, state: s }), 'backup');
+    assert.equal(restored.history[0].questions.length, count);
+  }
+  for (const questionCount of [0, 21, 2.5, '5']) assert.throws(() => createRun(CHAPTERS[0], { ...initialState().settings, questionCount }, 1));
+});
+test('changing settings does not resize an existing run and old ten-question backups migrate', () => {
+  const s = completed(1, CHAPTERS[0], 10);
+  finishRun(s); delete s.settings.questionCount;
+  const restored = parseImport(JSON.stringify({ kind: 'backup', version: 1, state: s }), 'backup');
+  assert.equal(restored.settings.questionCount, 5);
+  assert.equal(restored.active.questions.length, 10);
+  assert.equal(restored.history[0].questions.length, 10);
+  restored.settings.questionCount = 3;
+  assert.equal(restored.active.questions.length, 10);
+  assert.equal(createRun(CHAPTERS[0], restored.settings, 1).questions.length, 3);
+  const bad = structuredClone(restored); bad.active.answers.pop();
+  assert.throws(() => parseImport(JSON.stringify({ kind: 'backup', version: 1, state: bad }), 'backup'));
 });
