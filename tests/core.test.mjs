@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate } from '../src/core.js';
+
+function completed(errors = 0, chapter = CHAPTERS[0]) {
+  const state = initialState(); state.active = createRun(chapter, state.settings, 123);
+  for (let i = 0; i < 10; i++) {
+    state.active.index = i;
+    const n = state.active.questions[i].n;
+    if (i < errors) { submitAnswer(state.active, n === 1 ? 2 : 1); submitAnswer(state.active, 0); }
+    submitAnswer(state.active, n);
+  }
+  return state;
+}
+test('all templates: deterministic, 10 problems, balanced numbers, distinct choices', () => {
+  for (const chapter of CHAPTERS) for (let seed = 0; seed < 100; seed++) {
+    const qs = generateQuestions(chapter, seed);
+    assert.deepEqual(qs, generateQuestions(chapter, seed)); assert.equal(qs.length, 10);
+    assert.equal(new Set(qs.slice(0, 9).map(q => q.n)).size, 9);
+    qs.forEach((q, i) => {
+      assert.ok(q.n >= 1 && q.n <= 9); assert.equal(new Set(q.choices).size, 3); assert.ok(q.choices.includes(q.n));
+      if (i) assert.notEqual(q.n, qs[i - 1].n);
+    });
+  }
+});
+test('promotion boundaries: zero or one error passes; two errors do not', () => {
+  for (const errors of [0, 1, 2, 10]) {
+    const s = completed(errors), result = runStats(s.active);
+    assert.equal(result.errors, errors); assert.equal(result.passed, errors < 2);
+    finishRun(s); assert.equal(s.unlocked, errors < 2 ? 1 : 0);
+    finishRun(s); assert.equal(s.history.length, 1);
+  }
+});
+test('unfinished chapters never pass and retries do not erase first errors', () => {
+  const s = initialState(); s.active = createRun(CHAPTERS[0], s.settings, 10);
+  const n = s.active.questions[0].n;
+  submitAnswer(s.active, 0); submitAnswer(s.active, 0); submitAnswer(s.active, n); submitAnswer(s.active, n);
+  assert.equal(runStats(s.active).errors, 1); assert.equal(s.active.answers[0].attempts.length, 3);
+  assert.equal(runStats(s.active).passed, false); assert.equal(finishRun(s), false); assert.equal(s.unlocked, 0);
+});
+test('hints separate from wrong answers; first attempt independence is preserved', () => {
+  const s = completed(); s.active.answers[0].hint = 2; s.active.answers[0].attempts[0].hint = 2;
+  assert.equal(runStats(s.active).errors, 0); assert.equal(runStats(s.active).hints, 1); assert.equal(runStats(s.active).independent, 9);
+});
+test('settings snapshot, practice and custom workbooks do not unlock unrelated chapters', () => {
+  const s = completed(); s.settings.errorLimit = 1; assert.equal(s.active.errorLimit, 2);
+  s.active.practice = true; finishRun(s); assert.equal(s.unlocked, 0);
+  const w = validateWorkbook({ title: '내 교재', type: 'decimalPaint', min: 3, max: 3, prompt: '{decimal}만큼 칠해 줘.' });
+  const custom = completed(0, w); finishRun(custom); assert.equal(custom.unlocked, 0);
+  assert.ok(custom.active.questions.every(q => q.n === 3));
+  assert.equal(questionPrompt(custom.active.questions[0], w), '0.3만큼 칠해 줘.');
+});
+test('backup round trip restores partially answered chapter and rejects malformed files', () => {
+  const s = initialState(); s.active = createRun(CHAPTERS[0], s.settings, 20); s.active.answers[0].selected = [1, 3]; submitAnswer(s.active, 2);
+  const text = JSON.stringify({ kind: 'backup', version: 1, state: s });
+  assert.deepEqual(parseImport(text, 'backup'), s);
+  const damaged = JSON.parse(text); damaged.state.active.questions[0].choices = [1, 1, 1];
+  assert.throws(() => parseImport(JSON.stringify(damaged), 'backup'));
+  assert.throws(() => parseImport(text, 'workbooks')); assert.throws(() => parseImport('{', 'backup'));
+});
+test('workbook import validates ranges and placeholder syntax', () => {
+  const valid = { title: '분수', type: 'fractionPaint', min: 1, max: 9, prompt: '{fraction}만큼 칠해 줘.' };
+  for (const patch of [{ min: 0 }, { min: 8, max: 2 }, { type: 'arbitrary' }, { prompt: '{eval}' }, { prompt: '3칸을 칠해 줘' }]) assert.throws(() => validateWorkbook({ ...valid, ...patch }));
+  const w = validateWorkbook(valid);
+  assert.deepEqual(parseImport(JSON.stringify({ kind: 'workbooks', version: 1, workbooks: [w] }), 'workbooks'), [w]);
+});
+test('review becomes available next day and practice updates last review', () => {
+  const s = completed(); finishRun(s); const t = Date.parse(s.active.completedAt);
+  assert.equal(reviewCandidate(s, t + 1000), null); assert.equal(reviewCandidate(s, t + 86400001).id, 'count');
+  s.reviews.count = new Date(t + 86400000).toISOString(); assert.equal(reviewCandidate(s, t + 86400001), null);
+});
+test('a new completion prevents an old run of the same chapter from requesting review', () => {
+  const s = completed(); finishRun(s); const now = Date.now();
+  const old = structuredClone(s.history[0]); old.id = 'old'; old.completedAt = new Date(now - 3 * 86400000).toISOString();
+  s.history.unshift(old); assert.equal(reviewCandidate(s, now), null);
+});
