@@ -16,18 +16,33 @@ export function validateQuestionCount(count) {
   return count;
 }
 export const TYPES = {
+  equalPick: '같게 나눈 그림 선택', matchPick: '다른 그림에서 같은 양 선택',
   count: '칸 수를 보고 색칠', fractionPick: '그림을 보고 분수 선택',
   fractionPaint: '분수를 보고 색칠', decimalPick: '그림을 보고 소수 선택', decimalPaint: '소수를 보고 색칠',
 };
 export const CHAPTERS = [
-  { id: 'count', title: '에너지를 채워요', subtitle: '10칸 중 몇 칸일까?', type: 'count', min: 1, max: 9 },
-  { id: 'fractionPick', title: '분수 이름표', subtitle: '그림과 분수를 연결해요', type: 'fractionPick', min: 1, max: 9 },
-  { id: 'fractionPaint', title: '분수로 만들어요', subtitle: '분수만큼 직접 칠해요', type: 'fractionPaint', min: 1, max: 9 },
-  { id: 'decimalPick', title: '소수 이름표', subtitle: '같은 양의 다른 이름', type: 'decimalPick', min: 1, max: 9 },
-  { id: 'decimalPaint', title: '소수로 만들어요', subtitle: '소수만큼 직접 칠해요', type: 'decimalPaint', min: 1, max: 9 },
+  { id: 'equalPick', title: '똑같이 나눠요', subtitle: '같은 크기로 나눈 그림 찾기', type: 'equalPick', denominator: 4, min: 1, max: 3, phase: '준비' },
+  { id: 'count', title: '에너지를 채워요', subtitle: '한 칸씩 직접 칠해요', type: 'count', min: 1, max: 3, phase: '분수 기초' },
+  { id: 'fractionPick', title: '분수 이름표', subtitle: '그림과 분수를 연결해요', type: 'fractionPick', min: 1, max: 3, phase: '분수 기초' },
+  { id: 'fractionPaint', title: '분수로 만들어요', subtitle: '분수만큼 직접 칠해요', type: 'fractionPaint', min: 1, max: 3, phase: '분수 기초' },
+  { id: 'matchPick', title: '모양이 달라도 같아요', subtitle: '같은 만큼 칠한 그림 찾기', type: 'matchPick', min: 1, max: 3, phase: '분수 기초' },
+  { id: 'tenths', title: '열 칸의 분수', subtitle: '10칸 그림에 이름 붙이기', type: 'fractionPick', denominator: 10, min: 1, max: 9, phase: '10칸 연결' },
+  { id: 'decimalPick', title: '소수 이름표', subtitle: '10분의 3은 0.3', type: 'decimalPick', denominator: 10, min: 1, max: 9, phase: '소수 한 자리' },
+  { id: 'decimalPaint', title: '소수로 만들어요', subtitle: '소수만큼 직접 칠해요', type: 'decimalPaint', denominator: 10, min: 1, max: 9, phase: '소수 한 자리' },
+  { id: 'hundredths', title: '더 작은 에너지', subtitle: '소수 두 자리로 넓혀요', type: 'decimalPick', denominator: 20, min: 1, max: 19, phase: '확장' },
 ];
+export function chapterDenominator(chapter, settings) {
+  return chapter.denominator ?? ([2, 4, 5].includes(settings.denominator) ? settings.denominator : 4);
+}
+export function tutorialLength(chapter) {
+  return chapter.type === 'equalPick' ? 2 : chapter.type.startsWith('decimal') ? 4 : chapter.type === 'count' ? 2 : 3;
+}
+export function partitionWeights(q, option) {
+  const d = q.denominator ?? 4;
+  return Array.from({ length: d }, (_, i) => option === q.n ? 1 : i === ((q.variant ?? 0) + option) % d ? 2 : 1);
+}
 export function initialState() {
-  return { version: VERSION, settings: { denominator: 10, questionCount: DEFAULT_QUESTION_COUNT, errorLimit: 2, sound: true, reducedMotion: false }, unlocked: 0, active: null, history: [], workbooks: [], notes: '', color: 'mint', reviews: {}, settingsHistory: [] };
+  return { version: VERSION, curriculumVersion: 2, settings: { denominator: 4, questionCount: DEFAULT_QUESTION_COUNT, errorLimit: 2, sound: true, reducedMotion: false }, unlocked: 0, active: null, history: [], workbooks: [], notes: '', color: 'mint', reviews: {}, settingsHistory: [] };
 }
 export function rng(seed) {
   let x = seed >>> 0;
@@ -42,6 +57,7 @@ export function validateWorkbook(w) {
   if (!w || typeof w !== 'object' || !Object.hasOwn(TYPES, w.type)) throw new Error('지원하는 문제 유형을 골라 주세요.');
   if (typeof w.title !== 'string' || !w.title.trim() || w.title.length > 60) throw new Error('교재명은 1~60자로 입력해 주세요.');
   const denominator = validateDenominator(w.denominator ?? 10);
+  if (w.type === 'equalPick' && (denominator < 4 || w.min !== 1 || w.max !== 3)) throw new Error('같게 나누기는 4·5·10·20칸, 숫자 범위 1~3으로 설정해 주세요.');
   if (!Number.isInteger(w.min) || !Number.isInteger(w.max) || w.min < 1 || w.max >= denominator || w.min > w.max) throw new Error(`숫자 범위는 1~${denominator - 1} 사이로 정해 주세요.`);
   if (typeof w.prompt !== 'string' || w.prompt.length > 160) throw new Error('지시는 160자 안으로 입력해 주세요.');
   if (w.prompt.replaceAll('{n}', '').replaceAll('{decimal}', '').replaceAll('{fraction}', '').match(/[{}]/)) throw new Error('숫자 자리에는 {n}, {decimal}, {fraction}만 사용할 수 있어요.');
@@ -60,17 +76,19 @@ export function generateQuestions(chapter, seed, count = DEFAULT_QUESTION_COUNT)
       if (values.length > 1 && bag[0] === questions.at(-1)?.n) [bag[0], bag[1]] = [bag[1], bag[0]];
     }
     const n = bag.shift();
-    const candidates = denominator === 2 ? [0, 1, 2] : Array.from({ length: denominator - 1 }, (_, j) => j + 1);
+    const candidates = chapter.type === 'equalPick' ? [1, 2, 3] : denominator === 2 ? [0, 1, 2] : Array.from({ length: denominator - 1 }, (_, j) => j + 1);
     const others = shuffle(candidates.filter(v => v !== n), random).slice(0, 2);
-    questions.push({ n, denominator, type: chapter.type, choices: shuffle([n, ...others], random) });
+    questions.push({ n, denominator, type: chapter.type, choices: shuffle([n, ...others], random), variant: Math.floor(random() * denominator), layout: i % 3, order: shuffle(Array.from({ length: denominator }, (_, j) => j), random) });
   }
   return questions;
 }
 export function createRun(chapter, settings, seed = Date.now() >>> 0, practice = false) {
+  validateDenominator(settings.denominator ?? 4);
   const count = validateQuestionCount(settings.questionCount ?? DEFAULT_QUESTION_COUNT);
   const builtIn = CHAPTERS.some(c => c.id === chapter.id) && !practice;
-  const denominator = validateDenominator(builtIn ? (settings.denominator ?? 10) : (chapter.denominator ?? 10));
-  chapter = { ...chapter, denominator, ...(builtIn ? { min: 1, max: denominator - 1 } : {}) };
+  const canonical = CHAPTERS.find(c => c.id === chapter.id);
+  const denominator = validateDenominator(builtIn ? chapterDenominator(canonical, settings) : (chapter.denominator ?? 10));
+  chapter = { ...chapter, denominator, ...(builtIn ? { min: 1, max: chapter.type === 'equalPick' ? 3 : denominator - 1 } : {}) };
   return { id: crypto.randomUUID(), chapter: structuredClone(chapter), seed, generatorVersion: 1,
     errorLimit: settings.errorLimit, practice, startedAt: new Date().toISOString(), index: 0,
     tutorial: true, tutorialStep: 0, questions: generateQuestions(chapter, seed, count),
@@ -88,7 +106,7 @@ export function runStats(run) {
   const completed = run.answers.filter(a => a.solved).length;
   const errors = run.answers.filter(a => a.attempts.length && !a.attempts[0].correct).length;
   const independent = run.answers.filter(a => a.solved && a.attempts[0]?.correct && a.attempts[0].hint === 0 && !a.attempts[0].demoShown).length;
-  return { completed, errors, independent, hints: run.answers.filter(a => a.hint > 0 || a.demoShown).length,
+  return { completed, errors, independent, assistedCorrect: run.answers.filter(a => a.solved && a.attempts[0]?.correct && (a.attempts[0].hint > 0 || a.attempts[0].demoShown)).length, retryCorrect: run.answers.filter(a => a.solved && !a.attempts[0]?.correct).length, hints: run.answers.filter(a => a.hint > 0 || a.demoShown).length,
     passed: completed === run.questions.length && errors < run.errorLimit };
 }
 export function finishRun(state) {
@@ -104,7 +122,7 @@ export function finishRun(state) {
 export function questionPrompt(q, chapter) {
   const denominator = q.denominator ?? chapter.denominator ?? 10;
   if (chapter.prompt) return chapter.prompt.replaceAll('{n}', String(q.n)).replaceAll('{decimal}', decimalValue(q.n, denominator)).replaceAll('{fraction}', `${q.n}/${denominator}`);
-  return { count: `${q.n}칸을 칠해 줘.`, fractionPick: '색칠한 만큼의 분수를 골라 줘.', fractionPaint: '이 분수만큼 칠해 줘.', decimalPick: '색칠한 만큼의 소수를 골라 줘.', decimalPaint: '이 소수만큼 칠해 줘.' }[q.type];
+  return { equalPick: '똑같은 크기로 나눈 그림을 골라 줘.', matchPick: '같은 만큼 칠한 그림을 골라 줘.', count: `${q.n}칸을 칠해 줘.`, fractionPick: '색칠한 만큼의 분수를 골라 줘.', fractionPaint: '이 분수만큼 칠해 줘.', decimalPick: '색칠한 만큼의 소수를 골라 줘.', decimalPaint: '이 소수만큼 칠해 줘.' }[q.type];
 }
 export function reviewCandidate(state, now = Date.now()) {
   const seen = new Set();
@@ -124,6 +142,7 @@ function validRun(run) {
   const count = validateQuestionCount(run.questions.length);
   if (!Array.isArray(run.answers) || run.answers.length !== count || !Number.isInteger(run.index) || run.index < 0 || run.index >= count || !Number.isInteger(run.errorLimit) || run.errorLimit < 1 || run.errorLimit > 11) throw new Error('학습 회차의 문제 수나 기준이 올바르지 않아요.');
   run.questions.forEach(q => {
+    if ((q.layout !== undefined && ![0, 1, 2].includes(q.layout)) || (q.variant !== undefined && (!Number.isInteger(q.variant) || q.variant < 0 || q.variant >= denominator)) || (q.order !== undefined && (!Array.isArray(q.order) || q.order.length !== denominator || new Set(q.order).size !== denominator || q.order.some(v => !Number.isInteger(v) || v < 0 || v >= denominator)))) throw new Error('그림 데이터가 올바르지 않아요.');
     if ((q.denominator ?? 10) !== denominator || !Number.isInteger(q.n) || q.n < run.chapter.min || q.n > run.chapter.max || q.type !== run.chapter.type || !Array.isArray(q.choices) || q.choices.length !== 3 || new Set(q.choices).size !== 3 || !q.choices.includes(q.n) || q.choices.some(n => !Number.isInteger(n) || n < 0 || n > denominator)) throw new Error('문제 데이터가 올바르지 않아요.');
   });
   run.answers.forEach(a => {
@@ -146,6 +165,12 @@ export function parseImport(text, kind) {
   // Preserve those runs and apply the new default only to future runs.
   s.settings.questionCount = validateQuestionCount(s.settings.questionCount ?? DEFAULT_QUESTION_COUNT);
   s.settings.denominator = validateDenominator(s.settings.denominator ?? 10);
+  if (!s.curriculumVersion) {
+    const legacyIds = ['count', 'fractionPick', 'fractionPaint', 'decimalPick', 'decimalPaint'];
+    s.unlocked = CHAPTERS.findIndex(c => c.id === legacyIds[Math.min(4, s.unlocked)]);
+    if (![2, 4, 5].includes(s.settings.denominator)) s.settings.denominator = 4;
+  }
+  s.curriculumVersion = 2;
   s.history.forEach(validRun); if (s.active) validRun(s.active);
   return { ...initialState(), ...s, reviews: s.reviews && typeof s.reviews === 'object' && !Array.isArray(s.reviews) ? s.reviews : {}, settingsHistory: Array.isArray(s.settingsHistory) ? s.settingsHistory : [] };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate, PARTITIONS, decimalValue } from '../src/core.js';
+import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate, PARTITIONS, decimalValue, chapterDenominator, tutorialLength, partitionWeights } from '../src/core.js';
 
 function completed(errors = 0, chapter = CHAPTERS[0], count = 5) {
   const state = initialState(); state.settings.questionCount = count; state.active = createRun(chapter, state.settings, 123);
@@ -16,9 +16,10 @@ test('all templates: deterministic, 10 problems, balanced numbers, distinct choi
   for (const chapter of CHAPTERS) for (let seed = 0; seed < 100; seed++) {
     const qs = generateQuestions(chapter, seed, 10);
     assert.deepEqual(qs, generateQuestions(chapter, seed, 10)); assert.equal(qs.length, 10);
-    assert.equal(new Set(qs.slice(0, 9).map(q => q.n)).size, 9);
+    const range = chapter.max - chapter.min + 1;
+    assert.equal(new Set(qs.slice(0, Math.min(range, 10)).map(q => q.n)).size, Math.min(range, 10));
     qs.forEach((q, i) => {
-      assert.ok(q.n >= 1 && q.n <= 9); assert.equal(new Set(q.choices).size, 3); assert.ok(q.choices.includes(q.n));
+      assert.ok(q.n >= chapter.min && q.n <= chapter.max); assert.equal(new Set(q.choices).size, 3); assert.ok(q.choices.includes(q.n));
       if (i) assert.notEqual(q.n, qs[i - 1].n);
     });
   }
@@ -66,8 +67,8 @@ test('workbook import validates ranges and placeholder syntax', () => {
 });
 test('review becomes available next day and practice updates last review', () => {
   const s = completed(); finishRun(s); const t = Date.parse(s.active.completedAt);
-  assert.equal(reviewCandidate(s, t + 1000), null); assert.equal(reviewCandidate(s, t + 86400001).id, 'count');
-  s.reviews.count = new Date(t + 86400000).toISOString(); assert.equal(reviewCandidate(s, t + 86400001), null);
+  assert.equal(reviewCandidate(s, t + 1000), null); assert.equal(reviewCandidate(s, t + 86400001).id, 'equalPick');
+  s.reviews.equalPick = new Date(t + 86400000).toISOString(); assert.equal(reviewCandidate(s, t + 86400001), null);
 });
 test('a new completion prevents an old run of the same chapter from requesting review', () => {
   const s = completed(); finishRun(s); const now = Date.now();
@@ -104,14 +105,15 @@ test('partitions generate valid fractions, exact decimal values and three distin
   for (const denominator of PARTITIONS) for (const chapter of CHAPTERS) {
     const settings = { ...initialState().settings, denominator };
     const run = createRun(chapter, settings, 50);
-    assert.equal(run.chapter.denominator, denominator);
+    const actual = chapterDenominator(chapter, settings);
+    assert.equal(run.chapter.denominator, actual);
     for (const q of run.questions) {
-      assert.ok(q.n > 0 && q.n < denominator);
-      assert.equal(q.denominator, denominator);
+      assert.ok(q.n > 0 && q.n < actual);
+      assert.equal(q.denominator, actual);
       assert.equal(new Set(q.choices).size, 3);
       assert.ok(q.choices.includes(q.n));
-      assert.equal(Number(decimalValue(q.n, denominator)), q.n / denominator);
-      assert.ok(q.choices.every(n => n >= 0 && n <= denominator));
+      assert.equal(Number(decimalValue(q.n, actual)), q.n / actual);
+      assert.ok(q.choices.every(n => n >= 0 && n <= actual));
     }
   }
   assert.equal(decimalValue(3, 5), '0.6'); assert.equal(decimalValue(1, 4), '0.25');
@@ -129,11 +131,69 @@ test('workbooks bind their partition count, placeholders and imports to the corr
   assert.throws(() => parseImport(JSON.stringify({ version: 1, kind: 'backup', state: bad }), 'backup'));
 });
 test('old fixed-ten partitions and saved progress survive a new partition preference', () => {
-  const s = completed(); delete s.settings.denominator; delete s.active.chapter.denominator;
-  s.active.questions.forEach(q => delete q.denominator);
+  const legacy = { id: 'count', title: '예전 열 칸', type: 'count', min: 1, max: 9, denominator: 10 };
+  const s = completed(0, legacy); s.active = createRun(legacy, s.settings, 1, true);
+  delete s.curriculumVersion; delete s.settings.denominator; delete s.active.chapter.denominator;
+  s.active.questions.forEach(q => { delete q.denominator; delete q.layout; delete q.order; delete q.variant; });
   const restored = parseImport(JSON.stringify({ version: 1, kind: 'backup', state: s }), 'backup');
-  assert.equal(restored.settings.denominator, 10);
+  assert.equal(restored.settings.denominator, 4);
   restored.settings.denominator = 4;
   assert.equal(restored.active.chapter.denominator ?? 10, 10);
   assert.equal(createRun(CHAPTERS[0], restored.settings, 1).chapter.denominator, 4);
+});
+
+test('curriculum isolates fractions, tenths and hundredths even after partition changes', () => {
+  const settings = { ...initialState().settings, denominator: 5 };
+  for (const c of CHAPTERS) {
+    const r = createRun(c, settings, 33);
+    if (c.phase === '분수 기초') assert.equal(r.chapter.denominator, 5);
+    if (c.type.startsWith('decimal') && c.id !== 'hundredths') {
+      assert.equal(r.chapter.denominator, 10);
+      assert.ok(r.questions.every(q => /^0\.[1-9]$/.test(decimalValue(q.n, 10))));
+    }
+    if (!c.type.startsWith('decimal')) assert.ok(tutorialLength(c) < 4);
+  }
+  assert.equal(createRun(CHAPTERS.at(-1), settings, 1).chapter.denominator, 20);
+});
+
+test('equal partition choices have exactly one equal split across seeds', () => {
+  for (let seed = 0; seed < 100; seed++) {
+    const r = createRun(CHAPTERS[0], initialState().settings, seed, false);
+    for (const q of r.questions) {
+      const correct = q.choices.filter(n => new Set(partitionWeights(q, n)).size === 1);
+      assert.deepEqual(correct, [q.n]);
+      assert.equal(new Set(q.order).size, q.denominator);
+    }
+  }
+});
+
+test('legacy unlock indices map by chapter ID and active runs remain intact', () => {
+  const ids = ['count', 'fractionPick', 'fractionPaint', 'decimalPick', 'decimalPaint'];
+  for (let i = 0; i < ids.length; i++) {
+    const s = initialState(); delete s.curriculumVersion; s.unlocked = i; s.settings.denominator = 20;
+    const w = validateWorkbook({ title: '이전 교재', type: 'fractionPaint', denominator: 20, min: 1, max: 19, prompt: '' });
+    s.active = createRun(w, s.settings, 2);
+    const before = structuredClone(s.active);
+    const imported = parseImport(JSON.stringify({ kind: 'backup', version: 1, state: s }), 'backup');
+    assert.equal(CHAPTERS[imported.unlocked].id, ids[i]);
+    assert.equal(imported.settings.denominator, 4);
+    assert.deepEqual(imported.active, before);
+    assert.equal(parseImport(JSON.stringify({ kind: 'backup', version: 1, state: imported }), 'backup').unlocked, imported.unlocked);
+  }
+});
+
+test('independent, assisted first correct and retry correct are distinct outcomes', () => {
+  const s = initialState(); s.settings.questionCount = 3; const r = createRun(CHAPTERS[0], s.settings, 4);
+  submitAnswer(r, r.questions[0].n);
+  r.index = 1; r.answers[1].hint = 1; submitAnswer(r, r.questions[1].n);
+  r.index = 2; submitAnswer(r, 0); r.answers[2].demoShown = true; submitAnswer(r, r.questions[2].n);
+  const stats = runStats(r);
+  assert.equal(stats.independent, 1); assert.equal(stats.assistedCorrect, 1); assert.equal(stats.retryCorrect, 1);
+  assert.equal(stats.independent + stats.assistedCorrect + stats.retryCorrect, stats.completed);
+  assert.equal(stats.passed, true);
+});
+
+test('malformed diagram permutations in backups are rejected', () => {
+  const s = completed(); s.active.questions[0].order = [0, 0, 1, 2];
+  assert.throws(() => parseImport(JSON.stringify({ kind: 'backup', version: 1, state: s }), 'backup'));
 });
