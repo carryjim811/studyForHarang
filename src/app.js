@@ -1,4 +1,4 @@
-import { CHAPTERS, TYPES, VERSION, initialState, createRun, submitAnswer, runStats, finishRun, questionPrompt, validateWorkbook, parseImport, reviewCandidate, validateQuestionCount } from './core.js';
+import { CHAPTERS, TYPES, VERSION, initialState, createRun, submitAnswer, runStats, finishRun, questionPrompt, validateWorkbook, parseImport, reviewCandidate, validateQuestionCount, PARTITIONS, validateDenominator, decimalValue } from './core.js';
 
 const KEY = 'robot-math-v1';
 let state = initialState(), storageWarning = '', screen = 'home', feedback = '', notice = '', demoTimer, idleTimer, editId = null, preview = null;
@@ -7,7 +7,9 @@ catch { storageWarning = '저장된 기록을 읽지 못했어요. 보호자 화
 let storageBlocked = !!storageWarning;
 const app = document.querySelector('#app');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fraction = n => `<span class="fraction" aria-label="10분의 ${n}"><span>${n}</span><span>10</span></span>`;
+const denominatorFor = () => state.active?.chapter.denominator ?? 10;
+const fraction = (n, d = denominatorFor()) => `<span class="fraction" aria-label="${d}분의 ${n}"><span>${n}</span><span>${d}</span></span>`;
+const partitionOptions = selected => PARTITIONS.map(d => `<option value="${d}" ${d === selected ? 'selected' : ''}>${d}칸</option>`).join('');
 const robot = (classes = '') => `<img class="robot ${classes}" src="./public/robot.svg" alt="함께 배우는 로봇 모모">`;
 const button = (action, text, classes = '', attrs = '') => `<button type="button" data-action="${action}" class="${classes}" ${attrs}>${text}</button>`;
 function save() {
@@ -18,7 +20,7 @@ function save() {
 function speak(text) {
   if (!state.settings.sound || !('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text.replace(/(\d)\/10/g, '십 분의 $1').replace(/0\.(\d)/g, '영 점 $1'));
+  const utterance = new SpeechSynthesisUtterance(text.replace(/(\d+)\/(\d+)/g, (_, n, d) => `${d} 분의 ${n}`).replace(/0\.(\d+)/g, (_, digits) => `영 점 ${digits.split('').join(' ')}`));
   utterance.lang = 'ko-KR'; utterance.rate = 0.82;
   const voice = speechSynthesis.getVoices().find(v => v.lang.startsWith('ko'));
   if (voice) utterance.voice = voice;
@@ -39,34 +41,35 @@ function render() {
 function home() {
   const current = CHAPTERS[state.unlocked], active = state.active && !state.active.completedAt, review = reviewCandidate(state);
   return `<section class="hero"><div><span class="eyebrow">MOMO'S MATH WORKSHOP</span><h1>작은 한 칸에서<br><em>시작하는 발견.</em></h1><p>색칠하고, 이름을 붙이고, 로봇을 완성해요.</p><div class="hero-actions">${button(active ? 'resume' : 'start', active ? '이어서 만들기' : '함께 시작하기', 'primary large')}${button('collection', '내 로봇 꾸미기', 'secondary large')}</div><div class="session-note"><span class="tiny-block"></span> 챕터마다 ${state.settings.questionCount}문제 · 언제든 쉬어도 좋아요</div></div><div class="hero-art"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><div class="speech-bubble">안녕! 나는 모모야.</div>${robot()}<span class="art-label">오늘도 한 칸 자라나요</span></div></section>
-    <section class="chapters"><div class="section-title"><div><span class="eyebrow">오늘의 만들기</span><h2>차근차근, 다섯 번의 발견</h2></div><span class="soft-tag">분수와 소수 · 첫 번째 공방</span></div><div class="chapter-grid">${CHAPTERS.map((c, i) => `<button class="chapter-card ${i === state.unlocked ? 'current' : ''}" data-action="chapter" data-id="${c.id}" ${i > state.unlocked ? 'disabled' : ''}><span class="chapter-number">${String(i + 1).padStart(2, '0')}</span><span class="chapter-status">${i < state.unlocked ? '✓' : i === state.unlocked ? '만들 차례' : '잠겨 있어요'}</span><strong>${c.title}</strong><span>${c.subtitle}</span><div class="mini-bar">${Array.from({ length: 10 }, (_, j) => `<i class="${j < i + 2 ? 'filled' : ''}"></i>`).join('')}</div></button>`).join('')}</div></section>
+    <section class="chapters"><div class="section-title"><div><span class="eyebrow">오늘의 만들기</span><h2>차근차근, 다섯 번의 발견</h2></div><span class="soft-tag">분수와 소수 · 첫 번째 공방</span></div><div class="chapter-grid">${CHAPTERS.map((c, i) => `<button class="chapter-card ${i === state.unlocked ? 'current' : ''}" data-action="chapter" data-id="${c.id}" ${i > state.unlocked ? 'disabled' : ''}><span class="chapter-number">${String(i + 1).padStart(2, '0')}</span><span class="chapter-status">${i < state.unlocked ? '✓' : i === state.unlocked ? '만들 차례' : '잠겨 있어요'}</span><strong>${c.title}</strong><span>${c.id === 'count' ? `${state.settings.denominator}칸 중 몇 칸일까?` : c.subtitle}</span><span class="chapter-meta">총 ${state.settings.questionCount}문제 · 전체 ${state.settings.denominator}칸</span></button>`).join('')}</div></section>
     ${review ? `<section class="review-banner"><div><strong>전에 만든 에너지, 기억나?</strong><p>${esc(review.title)}를 새 숫자로 다시 만나 봐요.</p></div>${button('review', '다시 만나기', 'secondary')}</section>` : ''}
-    ${state.workbooks.length ? `<section><div class="section-title"><h2>내 교재</h2><span class="soft-tag">새 숫자로 연습해요</span></div><div class="workbook-list">${state.workbooks.map(w => `<button class="workbook-card" data-action="custom" data-id="${esc(w.id)}"><strong>${esc(w.title)}</strong><span>${TYPES[w.type]} · ${state.settings.questionCount}문제</span></button>`).join('')}</div></section>` : ''}`;
+    ${state.workbooks.length ? `<section><div class="section-title"><h2>내 교재</h2><span class="soft-tag">새 숫자로 연습해요</span></div><div class="workbook-list">${state.workbooks.map(w => `<button class="workbook-card" data-action="custom" data-id="${esc(w.id)}"><strong>${esc(w.title)}</strong><span>${TYPES[w.type]} · ${state.settings.questionCount}문제 · ${w.denominator ?? 10}칸</span></button>`).join('')}</div></section>` : ''}`;
 }
 function bar(n, interactive = false, selected = [], animate = false) {
-  return `<div class="bar-area"><div class="whole-label"><span>전체가 <b>1</b></span></div><div class="energy-bar ${animate ? 'demo-bar' : ''}" role="group" aria-label="같은 크기의 10칸 막대">${Array.from({ length: 10 }, (_, i) => interactive ? `<button class="cell ${selected.includes(i) ? 'filled' : ''}" data-action="cell" data-index="${i}" aria-label="${i + 1}번째 칸" aria-pressed="${selected.includes(i)}">${selected.includes(i) ? '<span>✓</span>' : ''}</button>` : `<div class="cell ${i < n ? 'filled' : ''}">${animate ? `<span>${i < n ? i + 1 : ''}</span>` : ''}</div>`).join('')}</div><div class="bar-caption">같은 크기로 나눈 10칸</div></div>`;
+  const d = denominatorFor();
+  return `<div class="bar-area"><div class="whole-label"><span>전체가 <b>1</b></span></div><div class="energy-bar ${animate ? 'demo-bar' : ''}" role="group" style="--columns:${Math.min(d, 10)}" aria-label="같은 크기의 ${d}칸 막대">${Array.from({ length: d }, (_, i) => interactive ? `<button class="cell ${selected.includes(i) ? 'filled' : ''}" data-action="cell" data-index="${i}" aria-label="${i + 1}번째 칸" aria-pressed="${selected.includes(i)}">${selected.includes(i) ? '<span>✓</span>' : ''}</button>` : `<div class="cell ${i < n ? 'filled' : ''}">${animate ? `<span>${i < n ? i + 1 : ''}</span>` : ''}</div>`).join('')}</div><div class="bar-caption">같은 크기로 나눈 ${d}칸</div></div>`;
 }
 function learn() {
   const run = state.active;
   if (!run) { screen = 'home'; return home(); }
-  const q = run.questions[run.index], a = run.answers[run.index], c = run.chapter;
+  const q = run.questions[run.index], a = run.answers[run.index], c = run.chapter, d = run.chapter.denominator ?? 10;
   const picking = q.type.endsWith('Pick');
   if (run.tutorial) return tutorial(run);
   const prompt = questionPrompt(q, c);
-  const hint = a.hint === 1 ? '막대 전체는 1이야. 같은 크기의 칸이 10개 있어.' : a.hint >= 2 ? `10칸 중 ${q.n}칸이야. 한 칸씩 세어 보자.` : '';
+  const hint = a.hint === 1 ? `막대 전체는 1이야. 같은 크기의 칸이 ${d}개 있어.` : a.hint >= 2 ? `${d}칸 중 ${q.n}칸이야. 한 칸씩 세어 보자.` : '';
   return `<section class="learning"><div class="lesson-top"><div><span class="eyebrow">${run.practice ? '복습 공방' : '에너지 공방'}</span><h2>${esc(c.title)}</h2></div>${button('pause', '잠깐 쉬기', 'quiet')}</div><div class="progress-row"><div class="progress-track"><div style="width:${runStats(run).completed / run.questions.length * 100}%"></div></div><span>${run.index + 1} / ${run.questions.length}</span></div>
     <div class="activity"><div class="instruction"><span class="momo-avatar">${robot()}</span><h1 id="instruction">${esc(prompt)}</h1>${button('listen', '♪', 'audio-button', 'aria-label="문제 다시 듣기"')}</div>
-    ${q.type === 'fractionPaint' ? `<div class="target-number">${fraction(q.n)}</div>` : q.type === 'decimalPaint' ? `<div class="target-number">0.${q.n}</div>` : ''}
+    ${q.type === 'fractionPaint' ? `<div class="target-number">${fraction(q.n)}</div>` : q.type === 'decimalPaint' ? `<div class="target-number">${decimalValue(q.n, d)}</div>` : ''}
     ${bar(picking || a.solved ? q.n : 0, !picking && !a.solved, a.selected)}
-    ${picking ? `<div class="choices" role="group" aria-label="답 고르기">${q.choices.map(n => `<button data-action="choice" data-value="${n}" class="choice ${a.choice === n ? 'chosen' : ''}" aria-pressed="${a.choice === n}" ${a.solved ? 'disabled' : ''}>${q.type === 'fractionPick' ? fraction(n) : `0.${n}`}</button>`).join('')}</div>` : `<p class="selection-count">${a.solved ? q.n : a.selected.length}칸을 칠했어</p>`}
-    <div class="feedback ${a.solved ? 'success' : ''}" aria-live="polite">${a.solved ? `✓ 맞아! 10칸 중 ${q.n}칸이야. <span class="equivalence">${fraction(q.n)} <b>=</b> 0.${q.n}</span>` : esc(feedback || hint || '천천히 해도 괜찮아. 직접 눌러 봐!')}</div>
+    ${picking ? `<div class="choices" role="group" aria-label="답 고르기">${q.choices.map(n => `<button data-action="choice" data-value="${n}" class="choice ${a.choice === n ? 'chosen' : ''}" aria-pressed="${a.choice === n}" ${a.solved ? 'disabled' : ''}>${q.type === 'fractionPick' ? fraction(n) : decimalValue(n, d)}</button>`).join('')}</div>` : `<p class="selection-count">${a.solved ? q.n : a.selected.length}칸을 칠했어</p>`}
+    <div class="feedback ${a.solved ? 'success' : ''}" aria-live="polite">${a.solved ? `✓ 맞아! ${d}칸 중 ${q.n}칸이야. <span class="equivalence">${fraction(q.n)} <b>=</b> ${decimalValue(q.n, d)}</span>` : esc(feedback || hint || '천천히 해도 괜찮아. 직접 눌러 봐!')}</div>
     <div class="activity-actions">${a.solved ? button('next', run.index === run.questions.length - 1 ? '완성했어!' : '다음 만들기', 'primary large') : `${button('hint', '✦ 도와줘', 'secondary')}${button('check', '확인할래', 'primary large', picking && a.choice === null ? 'disabled' : '')}`}</div>
     ${a.hint >= 2 && !a.solved ? `<div class="extra-help">${button('demo', '모모가 하는 걸 볼래', 'quiet')}${button('pause', '잠깐 쉴래', 'quiet')}</div>` : ''}</div></section>`;
 }
 function tutorial(run) {
-  const n = 3, step = run.tutorialStep || 0;
-  const text = ['이 막대 전체가 1이야.', '10칸 중 3칸을 칠했어.', '10칸 중 3칸은 10분의 3이야.', '10분의 3은 소수로 0.3이라고도 써.'][step];
-  return `<section class="tutorial"><div class="lesson-top"><span class="eyebrow">모모와 먼저 해 봐요 · 연습 시범</span>${button('pause', '잠깐 쉬기', 'quiet')}</div><div class="instruction">${robot('tutorial-robot')}<h1>${text}</h1></div>${bar(step ? 3 : 0, false, [], true)}${step >= 2 ? `<div class="tutorial-equation">${fraction(n)}${step >= 3 ? '<b>=</b><strong>0.3</strong>' : ''}</div>` : ''}<div class="activity-actions">${button('tutorialListen', '♪ 다시 듣기', 'secondary')}${button('tutorialNext', step === 3 ? '내가 해 볼래!' : '다음', 'primary large')}</div><p class="muted">시범은 ${run.questions.length}문제에 포함되지 않아요.</p></section>`;
+  const d = run.chapter.denominator ?? 10, n = Math.min(3, d - 1), step = run.tutorialStep || 0;
+  const text = ['이 막대 전체가 1이야.', `${d}칸 중 ${n}칸을 칠했어.`, `${d}칸 중 ${n}칸은 ${d}분의 ${n}이야.`, `${d}분의 ${n}은 소수로 ${decimalValue(n, d)}이라고도 써.`][step];
+  return `<section class="tutorial"><div class="lesson-top"><span class="eyebrow">모모와 먼저 해 봐요 · 연습 시범</span>${button('pause', '잠깐 쉬기', 'quiet')}</div><div class="instruction">${robot('tutorial-robot')}<h1>${text}</h1></div>${bar(step ? n : 0, false, [], true)}${step >= 2 ? `<div class="tutorial-equation">${fraction(n)}${step >= 3 ? `<b>=</b><strong>${decimalValue(n, d)}</strong>` : ''}</div>` : ''}<div class="activity-actions">${button('tutorialListen', '♪ 다시 듣기', 'secondary')}${button('tutorialNext', step === 3 ? '내가 해 볼래!' : '다음', 'primary large')}</div><p class="muted">시범은 ${run.questions.length}문제에 포함되지 않아요.</p></section>`;
 }
 function result() {
   const run = state.active; if (!run) return home();
@@ -82,10 +85,10 @@ function parent() {
   const histories = [...state.history].reverse();
   const voiceReady = 'speechSynthesis' in window && speechSynthesis.getVoices().some(v => v.lang.startsWith('ko'));
   return `<section class="parent"><div class="section-title"><div><span class="eyebrow">보호자 공방</span><h1>학습을 준비하고 살펴봐요</h1></div>${button('home', '학습 화면', 'secondary')}</div><p class="muted">이 기기의 브라우저에 저장됩니다. 다른 기기로 옮길 때는 파일로 내보내 주세요.</p>${notice ? `<div class="notice" role="status">${esc(notice)}</div>` : ''}
-    <div class="parent-grid"><section class="panel"><h2>학습 설정</h2><form id="settings-form"><label>챕터당 문제 수<input name="questionCount" type="number" min="1" max="20" step="1" required value="${state.settings.questionCount}"></label><p class="muted">1~20문제 중 선택할 수 있어요. 기본은 5문제입니다.</p><label>다음 단계 기준<select name="errorLimit">${Array.from({ length: 5 }, (_, i) => i + 1).map(n => `<option value="${n}" ${state.settings.errorLimit === n ? 'selected' : ''}>오답 ${n}개 미만 (최대 ${n - 1}개)</option>`).join('')}</select></label><p class="muted">바꾼 기준은 새로 시작하는 챕터부터 적용됩니다.</p><label class="checkbox"><input type="checkbox" name="reducedMotion" ${state.settings.reducedMotion ? 'checked' : ''}> 움직임 줄이기</label><button class="primary" type="submit">설정 저장</button></form><div class="voice-status"><strong>음성 안내</strong><p>${voiceReady ? '한국어 음성을 사용할 수 있습니다.' : '한국어 음성을 아직 확인하지 못했습니다. 기기의 한국어 음성 설정을 확인해 주세요.'}</p>${button('voiceTest', '한국어 음성 들어보기', 'secondary')}<small>첫 버전은 기기 음성 합성을 사용합니다. 실제 태블릿에서 음성과 시각 시범을 확인해 주세요.</small></div></section>
-    <section class="panel"><h2>${draft ? '교재 수정' : '내 교재 등록'}</h2><p class="muted">지원 유형을 고르면 숫자와 정답을 함께 바꿔 줍니다.</p><form id="workbook-form"><label>교재명 · 단원<input name="title" required maxlength="60" value="${esc(draft?.title || '')}" placeholder="예: 소수 첫째 자리 연습"></label><label>문제 유형<select name="type">${Object.entries(TYPES).map(([id, label]) => `<option value="${id}" ${draft?.type === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label><div class="form-row"><label>가장 작은 숫자<input name="min" type="number" min="1" max="9" value="${draft?.min || 1}" required></label><label>가장 큰 숫자<input name="max" type="number" min="1" max="9" value="${draft?.max || 9}" required></label></div><label>지시 문구 (비워 두면 기본 안내)<textarea name="prompt" maxlength="160" placeholder="예: {decimal}만큼 칠해 줘.">${esc(draft?.prompt || '')}</textarea></label><p class="muted">숫자 자리: {n} = 3, {fraction} = 3/10, {decimal} = 0.3. 고정된 정답 숫자 대신 이 표시를 넣어 주세요.</p><div class="form-actions"><button type="button" class="secondary" data-action="previewWorkbook">미리 보기</button><button type="submit" class="primary">${draft ? '새 버전 저장' : '교재 저장'}</button>${draft ? button('cancelEdit', '취소', 'quiet') : ''}</div><div id="workbook-preview" aria-live="polite">${preview || ''}</div></form><p class="muted">사진·PDF 자동 인식은 아직 지원하지 않습니다.</p></section></div>
-    <section class="panel"><h2>등록한 교재</h2>${state.workbooks.length ? `<div class="saved-workbooks">${state.workbooks.map(w => `<div><span><strong>${esc(w.title)}</strong><small>${TYPES[w.type]} · ${w.min}~${w.max} · 버전 ${w.version}</small></span><div>${button('custom', '학습 시작', 'secondary', `data-id="${esc(w.id)}"`)}${button('editWorkbook', '수정', 'quiet', `data-id="${esc(w.id)}"`)}${button('deleteWorkbook', '삭제', 'quiet', `data-id="${esc(w.id)}"`)}</div></div>`).join('')}</div>` : '<p class="muted">아직 등록한 교재가 없습니다.</p>'}</section>
-    <section class="panel"><div class="section-title"><h2>학습 기록</h2><span class="soft-tag">완료 ${histories.length}회</span></div>${state.active && !state.active.completedAt ? `<p>진행 중: ${esc(state.active.chapter.title)} · ${runStats(state.active).completed}/${state.active.questions.length}문제 완료 ${button('resume', '이어 하기', 'quiet')}</p>` : ''}${histories.length ? `<div class="table-scroll"><table><thead><tr><th>날짜 · 챕터</th><th>첫 오답</th><th>독립 정답</th><th>도움 사용</th><th>결과</th></tr></thead><tbody>${histories.map(h => { const s = runStats(h); return `<tr><td>${new Date(h.completedAt).toLocaleString('ko-KR')}<strong>${esc(h.chapter.title)}${h.practice ? ' (복습)' : ''}</strong></td><td>${s.errors}/${h.questions.length}</td><td>${s.independent}/${h.questions.length}</td><td>${s.hints}/${h.questions.length}</td><td>${s.passed ? '기준 충족' : '반복 연습'}<small>오답 ${h.errorLimit}개 미만</small></td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">챕터를 마치면 기록이 여기에 모입니다.</p>'}<label>보호자 메모<textarea id="notes" maxlength="4000" placeholder="학습 후 살펴본 점을 적어 주세요.">${esc(state.notes)}</textarea></label>${button('saveNotes', '메모 저장', 'secondary')}</section>
+    <div class="parent-grid"><section class="panel"><h2>학습 설정</h2><form id="settings-form"><label>챕터당 문제 수<input name="questionCount" type="number" min="1" max="20" step="1" required value="${state.settings.questionCount}"></label><p class="muted">1~20문제 중 선택할 수 있어요. 기본은 5문제입니다.</p><label>학습 막대 칸 수<select name="denominator">${partitionOptions(state.settings.denominator)}</select></label><p class="muted">전체 1을 나누는 칸 수입니다. 문제 개수와 별개이며, 예를 들어 5칸 중 3칸은 3/5 = 0.6입니다.</p><label>다음 단계 기준<select name="errorLimit">${Array.from({ length: 5 }, (_, i) => i + 1).map(n => `<option value="${n}" ${state.settings.errorLimit === n ? 'selected' : ''}>오답 ${n}개 미만 (최대 ${n - 1}개)</option>`).join('')}</select></label><p class="muted">바꾼 기준은 새로 시작하는 챕터부터 적용됩니다.</p><label class="checkbox"><input type="checkbox" name="reducedMotion" ${state.settings.reducedMotion ? 'checked' : ''}> 움직임 줄이기</label><button class="primary" type="submit">설정 저장</button></form><div class="voice-status"><strong>음성 안내</strong><p>${voiceReady ? '한국어 음성을 사용할 수 있습니다.' : '한국어 음성을 아직 확인하지 못했습니다. 기기의 한국어 음성 설정을 확인해 주세요.'}</p>${button('voiceTest', '한국어 음성 들어보기', 'secondary')}<small>첫 버전은 기기 음성 합성을 사용합니다. 실제 태블릿에서 음성과 시각 시범을 확인해 주세요.</small></div></section>
+    <section class="panel"><h2>${draft ? '교재 수정' : '내 교재 등록'}</h2><p class="muted">지원 유형을 고르면 숫자와 정답을 함께 바꿔 줍니다.</p><form id="workbook-form"><label>교재명 · 단원<input name="title" required maxlength="60" value="${esc(draft?.title || '')}" placeholder="예: 소수 첫째 자리 연습"></label><label>교재의 막대 칸 수<select name="denominator">${partitionOptions(draft?.denominator ?? state.settings.denominator)}</select></label><label>문제 유형<select name="type">${Object.entries(TYPES).map(([id, label]) => `<option value="${id}" ${draft?.type === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label><div class="form-row"><label>가장 작은 숫자<input name="min" type="number" min="1" max="19" value="${draft?.min || 1}" required></label><label>가장 큰 숫자<input name="max" type="number" min="1" max="19" value="${draft?.max || ((draft?.denominator ?? state.settings.denominator) - 1)}" required></label></div><label>지시 문구 (비워 두면 기본 안내)<textarea name="prompt" maxlength="160" placeholder="예: {decimal}만큼 칠해 줘.">${esc(draft?.prompt || '')}</textarea></label><p class="muted">숫자 자리: {n}은 칠할 칸 수, {fraction}은 분수, {decimal}은 소수입니다. 선택한 칸 수에 맞춰 자동 계산합니다. 고정된 정답 숫자 대신 이 표시를 넣어 주세요.</p><div class="form-actions"><button type="button" class="secondary" data-action="previewWorkbook">미리 보기</button><button type="submit" class="primary">${draft ? '새 버전 저장' : '교재 저장'}</button>${draft ? button('cancelEdit', '취소', 'quiet') : ''}</div><div id="workbook-preview" aria-live="polite">${preview || ''}</div></form><p class="muted">사진·PDF 자동 인식은 아직 지원하지 않습니다.</p></section></div>
+    <section class="panel"><h2>등록한 교재</h2>${state.workbooks.length ? `<div class="saved-workbooks">${state.workbooks.map(w => `<div><span><strong>${esc(w.title)}</strong><small>${TYPES[w.type]} · ${w.denominator ?? 10}칸 · ${w.min}~${w.max} · 버전 ${w.version}</small></span><div>${button('custom', '학습 시작', 'secondary', `data-id="${esc(w.id)}"`)}${button('editWorkbook', '수정', 'quiet', `data-id="${esc(w.id)}"`)}${button('deleteWorkbook', '삭제', 'quiet', `data-id="${esc(w.id)}"`)}</div></div>`).join('')}</div>` : '<p class="muted">아직 등록한 교재가 없습니다.</p>'}</section>
+    <section class="panel"><div class="section-title"><h2>학습 기록</h2><span class="soft-tag">완료 ${histories.length}회</span></div>${state.active && !state.active.completedAt ? `<p>진행 중: ${esc(state.active.chapter.title)} · ${runStats(state.active).completed}/${state.active.questions.length}문제 완료 ${button('resume', '이어 하기', 'quiet')}</p>` : ''}${histories.length ? `<div class="table-scroll"><table><thead><tr><th>날짜 · 챕터</th><th>첫 오답</th><th>독립 정답</th><th>도움 사용</th><th>결과</th></tr></thead><tbody>${histories.map(h => { const s = runStats(h); return `<tr><td>${new Date(h.completedAt).toLocaleString('ko-KR')}<strong>${esc(h.chapter.title)} · ${h.chapter.denominator ?? 10}칸${h.practice ? ' (복습)' : ''}</strong></td><td>${s.errors}/${h.questions.length}</td><td>${s.independent}/${h.questions.length}</td><td>${s.hints}/${h.questions.length}</td><td>${s.passed ? '기준 충족' : '반복 연습'}<small>오답 ${h.errorLimit}개 미만</small></td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">챕터를 마치면 기록이 여기에 모입니다.</p>'}<label>보호자 메모<textarea id="notes" maxlength="4000" placeholder="학습 후 살펴본 점을 적어 주세요.">${esc(state.notes)}</textarea></label>${button('saveNotes', '메모 저장', 'secondary')}</section>
     <section class="panel"><h2>파일로 보관하기</h2><div class="backup-actions">${button('exportBackup', '전체 기록 백업', 'secondary')}${button('importBackup', '전체 백업 가져오기', 'secondary')}${button('exportWorkbooks', '교재만 내보내기', 'secondary')}${button('importWorkbooks', '교재 가져오기', 'secondary')}</div><input type="file" id="import-file" accept=".json,application/json" hidden><p class="muted">전체 백업을 가져오면 현재 기기의 기록과 교재를 교체합니다. 교재 가져오기는 기존 교재에 추가합니다.</p>${button('reset', '이 기기의 학습 데이터 삭제', 'danger')}</section></section>`;
 }
 function start(chapter, practice = false) {
@@ -93,16 +96,16 @@ function start(chapter, practice = false) {
   state.active = createRun(chapter, state.settings, crypto.getRandomValues(new Uint32Array(1))[0], practice); save(); go('learn'); speak('안녕! 모모와 먼저 해 보자. 이 막대 전체가 일이야.');
 }
 function currentInstruction() {
-  const r = state.active, q = r.questions[r.index];
+  const r = state.active, q = r.questions[r.index], d = r.chapter.denominator ?? 10;
   let text = questionPrompt(q, r.chapter);
-  if (q.type === 'fractionPaint') text += ` 십 분의 ${q.n}.`;
-  if (q.type === 'decimalPaint') text += ` 영 점 ${q.n}.`;
+  if (q.type === 'fractionPaint') text += ` ${d} 분의 ${q.n}.`;
+  if (q.type === 'decimalPaint') text += ` ${decimalValue(q.n, d)}.`;
   return text;
 }
 function workbookFromForm() {
   const f = new FormData(document.querySelector('#workbook-form'));
   const old = state.workbooks.find(w => w.id === editId);
-  return validateWorkbook({ id: old?.id, version: old ? old.version + 1 : 1, title: f.get('title'), type: f.get('type'), min: Number(f.get('min')), max: Number(f.get('max')), prompt: f.get('prompt') });
+  return validateWorkbook({ id: old?.id, version: old ? old.version + 1 : 1, title: f.get('title'), type: f.get('type'), denominator: Number(f.get('denominator')), min: Number(f.get('min')), max: Number(f.get('max')), prompt: f.get('prompt') });
 }
 function download(kind) {
   const data = kind === 'backup' ? { kind, version: VERSION, state } : { kind, version: VERSION, workbooks: state.workbooks };
@@ -141,9 +144,9 @@ app.addEventListener('click', async event => {
       const q = r.questions[r.index], value = q.type.endsWith('Pick') ? a.choice : a.selected.length;
       if (value === null) break;
       const correct = submitAnswer(r, value);
-      if (!correct) { if (a.attempts.length >= 2) a.hint = Math.max(2, a.hint); feedback = '한 번 더 살펴보자. 전체 10칸 중 몇 칸일까?'; }
+      if (!correct) { if (a.attempts.length >= 2) a.hint = Math.max(2, a.hint); feedback = `한 번 더 살펴보자. 전체 ${r.chapter.denominator ?? 10}칸 중 몇 칸일까?`; }
       else feedback = '';
-      save(); render(); speak(correct ? `맞아! 십 칸 중 ${q.n}칸이야.` : feedback); break;
+      save(); render(); speak(correct ? `맞아! ${r.chapter.denominator ?? 10}칸 중 ${q.n}칸이야.` : feedback); break;
     }
     case 'hint': if (a && !a.solved) { a.hint = Math.min(3, a.hint + 1); feedback = ''; save(); render(); speak(document.querySelector('.feedback').textContent); } break;
     case 'demo': {
@@ -152,7 +155,7 @@ app.addEventListener('click', async event => {
       const q = r.questions[r.index]; let count = 0;
       const area = document.querySelector('.bar-area');
       area.innerHTML = bar(0, false, [], true);
-      speak(`십 칸 중 ${q.n}칸을 함께 세어 보자.`);
+      speak(`${r.chapter.denominator ?? 10}칸 중 ${q.n}칸을 함께 세어 보자.`);
       demoTimer = setInterval(() => { count++; area.innerHTML = bar(count, false, [], true); if (count >= q.n) { clearInterval(demoTimer); feedback = '이제 네가 해 볼 차례야. 아래 버튼을 눌러 돌아와 줘.'; const f = document.querySelector('.feedback'); if (f) f.textContent = feedback; } }, state.settings.reducedMotion ? 80 : 500);
       const controls = document.querySelector('.activity-actions'); controls.innerHTML = button('backFromDemo', '내가 다시 해 볼래', 'primary large');
       document.querySelector('.extra-help')?.remove(); break;
@@ -168,7 +171,7 @@ app.addEventListener('click', async event => {
     case 'color': state.color = target.dataset.value; save(); render(); break;
     case 'voiceTest': { const sound = state.settings.sound; state.settings.sound = true; speak('안녕! 나는 모모야. 열 칸 중 세 칸을 칠해 보자.'); state.settings.sound = sound; break; }
     case 'previewWorkbook':
-      try { const w = workbookFromForm(); preview = `<div class="preview-box"><strong>숫자가 이렇게 바뀝니다</strong>${[...new Set([w.min, Math.round((w.min + w.max) / 2), w.max])].map(n => `<p>${esc(questionPrompt({ n, type: w.type }, w))} <span>정답: ${w.type.endsWith('Pick') ? (w.type === 'fractionPick' ? `${n}/10` : `0.${n}`) : `${n}칸`}</span></p>`).join('')}</div>`; document.querySelector('#workbook-preview').innerHTML = preview; }
+      try { const w = workbookFromForm(); preview = `<div class="preview-box"><strong>숫자가 이렇게 바뀝니다</strong>${[...new Set([w.min, Math.round((w.min + w.max) / 2), w.max])].map(n => `<p>${esc(questionPrompt({ n, type: w.type }, w))} ${w.type === 'fractionPaint' ? `(${n}/${w.denominator})` : w.type === 'decimalPaint' ? `(${decimalValue(n, w.denominator)})` : ''} <span>정답: ${w.type.endsWith('Pick') ? (w.type === 'fractionPick' ? `${n}/${w.denominator}` : decimalValue(n, w.denominator)) : `${n}칸`}</span></p>`).join('')}</div>`; document.querySelector('#workbook-preview').innerHTML = preview; }
       catch (e) { document.querySelector('#workbook-preview').textContent = e.message; } break;
     case 'editWorkbook': editId = target.dataset.id; preview = null; render(); document.querySelector('#workbook-form').scrollIntoView({ block: 'center' }); break;
     case 'cancelEdit': editId = null; preview = null; render(); break;
@@ -184,7 +187,7 @@ app.addEventListener('submit', event => {
   event.preventDefault();
   if (event.target.id === 'settings-form') {
     const f = new FormData(event.target);
-    try { state.settings.questionCount = validateQuestionCount(Number(f.get('questionCount'))); }
+    try { const questionCount = validateQuestionCount(Number(f.get('questionCount'))), denominator = validateDenominator(Number(f.get('denominator'))); Object.assign(state.settings, { questionCount, denominator }); }
     catch (e) { notice = e.message; render(); return; }
     state.settings.errorLimit = Number(f.get('errorLimit')); state.settings.reducedMotion = f.has('reducedMotion');
     state.settingsHistory.push({ ...state.settings, at: new Date().toISOString() }); notice = '설정을 저장했습니다. 새 챕터부터 적용됩니다.'; save(); render();
@@ -195,6 +198,12 @@ app.addEventListener('submit', event => {
   }
 });
 app.addEventListener('change', async event => {
+  if (event.target.name === 'denominator' && event.target.closest('#workbook-form')) {
+    const max = Number(event.target.value) - 1, form = event.target.form;
+    form.elements.min.max = max; form.elements.max.max = max;
+    form.elements.min.value = Math.min(Number(form.elements.min.value), max); form.elements.max.value = max;
+    preview = null; document.querySelector('#workbook-preview').textContent = ''; return;
+  }
   if (event.target.id !== 'import-file') return;
   try {
     const file = event.target.files[0]; if (!file) return;

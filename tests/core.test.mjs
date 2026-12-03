@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate } from '../src/core.js';
+import { CHAPTERS, initialState, createRun, generateQuestions, submitAnswer, runStats, finishRun, parseImport, validateWorkbook, questionPrompt, reviewCandidate, PARTITIONS, decimalValue } from '../src/core.js';
 
 function completed(errors = 0, chapter = CHAPTERS[0], count = 5) {
   const state = initialState(); state.settings.questionCount = count; state.active = createRun(chapter, state.settings, 123);
@@ -99,4 +99,41 @@ test('changing settings does not resize an existing run and old ten-question bac
   assert.equal(createRun(CHAPTERS[0], restored.settings, 1).questions.length, 3);
   const bad = structuredClone(restored); bad.active.answers.pop();
   assert.throws(() => parseImport(JSON.stringify({ kind: 'backup', version: 1, state: bad }), 'backup'));
+});
+test('partitions generate valid fractions, exact decimal values and three distinct choices', () => {
+  for (const denominator of PARTITIONS) for (const chapter of CHAPTERS) {
+    const settings = { ...initialState().settings, denominator };
+    const run = createRun(chapter, settings, 50);
+    assert.equal(run.chapter.denominator, denominator);
+    for (const q of run.questions) {
+      assert.ok(q.n > 0 && q.n < denominator);
+      assert.equal(q.denominator, denominator);
+      assert.equal(new Set(q.choices).size, 3);
+      assert.ok(q.choices.includes(q.n));
+      assert.equal(Number(decimalValue(q.n, denominator)), q.n / denominator);
+      assert.ok(q.choices.every(n => n >= 0 && n <= denominator));
+    }
+  }
+  assert.equal(decimalValue(3, 5), '0.6'); assert.equal(decimalValue(1, 4), '0.25');
+  assert.equal(decimalValue(19, 20), '0.95'); assert.equal(decimalValue(2, 2), '1');
+  assert.throws(() => createRun(CHAPTERS[0], { ...initialState().settings, denominator: 3 }));
+});
+test('workbooks bind their partition count, placeholders and imports to the correct denominator', () => {
+  const w = validateWorkbook({ title: '다섯 칸', type: 'decimalPaint', denominator: 5, min: 3, max: 3, prompt: '{fraction} = {decimal}' });
+  const s = initialState(); s.active = createRun(w, { ...s.settings, denominator: 20 }, 1);
+  assert.equal(s.active.chapter.denominator, 5);
+  assert.equal(questionPrompt(s.active.questions[0], w), '3/5 = 0.6');
+  assert.deepEqual(parseImport(JSON.stringify({ version: 1, kind: 'backup', state: s }), 'backup'), s);
+  assert.throws(() => validateWorkbook({ ...w, max: 5 }));
+  const bad = structuredClone(s); bad.active.questions[0].denominator = 10;
+  assert.throws(() => parseImport(JSON.stringify({ version: 1, kind: 'backup', state: bad }), 'backup'));
+});
+test('old fixed-ten partitions and saved progress survive a new partition preference', () => {
+  const s = completed(); delete s.settings.denominator; delete s.active.chapter.denominator;
+  s.active.questions.forEach(q => delete q.denominator);
+  const restored = parseImport(JSON.stringify({ version: 1, kind: 'backup', state: s }), 'backup');
+  assert.equal(restored.settings.denominator, 10);
+  restored.settings.denominator = 4;
+  assert.equal(restored.active.chapter.denominator ?? 10, 10);
+  assert.equal(createRun(CHAPTERS[0], restored.settings, 1).chapter.denominator, 4);
 });
